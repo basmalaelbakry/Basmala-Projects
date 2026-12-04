@@ -173,4 +173,4 @@ print("--------------------------------------")
 
 for rank, (customer, spending) in enumerate(sorted_customers, 1):
     print(rank, customer, spending, "EGP")
-    
+
