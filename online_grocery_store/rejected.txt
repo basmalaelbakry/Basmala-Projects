@@ -1,0 +1,3 @@
+Hana Kamal;0101234567;hana@example.com; Rejection reasons: Invalid phone number length
+Karim Said;01187654321;karimexample.com; Rejection reasons: Invalid email address
+Salma Amin;01598765432;salma@example.net; Rejection reasons: Invalid email extension

@@ -1,0 +1,7 @@
+﻿Ahmed Ali;01012345678;ahmed@example.com
+Sara Hassan;01123456789;sara@example.eg
+Omar Mohamed;01234567890;omar@example.com
+Mariam Adel;01512345678;mariam@example.com
+محمد أحمد;01134567890;mohamed@example.eg
+Nour Ibrahim;01098765432;nour@example.com
+Youssef Samir;01298765432;youssef@example.eg

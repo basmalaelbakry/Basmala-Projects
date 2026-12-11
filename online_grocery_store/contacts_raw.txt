@@ -1,0 +1,10 @@
+﻿aHMED   ali ; +20 10 1234 5678 ; ahmed@example.com
+sARA  hassan;01123456789;sara@example.eg
+  omAR mohamed ;01234567890;omar@example.com
+MARIAM   adel;015 1234 5678;mariam@example.com
+محمد أحمد; +20 11 3456 7890 ; mohamed@example.eg
+nOUR  ibrahim;01098765432;nour@example.com
+youssef  samir;012 9876 5432;youssef@example.eg
+hana  kamal;0101234567;hana@example.com
+kARIM  said;01187654321;karimexample.com
+salma  amin;01598765432;salma@example.net
