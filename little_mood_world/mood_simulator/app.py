@@ -1,21 +1,53 @@
 from flask import Flask, render_template, request, jsonify, session
 from werkzeug.security import generate_password_hash, check_password_hash
-import sqlite3, os, re, json, secrets
+import os, re, json, secrets, sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
 
+import psycopg2
+from psycopg2.extras import RealDictCursor
+
 app = Flask(__name__)
 app.secret_key = os.environ.get('SECRET_KEY') or secrets.token_urlsafe(32)
-app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE='Lax',
-                  SESSION_COOKIE_SECURE=os.environ.get('COOKIE_SECURE', '0') == '1', PERMANENT_SESSION_LIFETIME=timedelta(days=14))
-DB_PATH = Path(__file__).with_name('mood_history.db')
+app.config.update(
+    SESSION_COOKIE_HTTPONLY=True,
+    SESSION_COOKIE_SAMESITE='Lax',
+    SESSION_COOKIE_SECURE=os.environ.get('COOKIE_SECURE', '0') == '1',
+    PERMANENT_SESSION_LIFETIME=timedelta(days=14),
+)
+DATABASE_URL = os.environ.get('DATABASE_URL', '').strip()
+DB_PATH = Path(os.environ.get('DB_PATH', Path(__file__).with_name('mood_history.db')))
+
+class PostgresConnection:
+    # Keeps existing SQL question-mark placeholders compatible with PostgreSQL.
+    def __init__(self, connection):
+        self.connection = connection
+
+    def execute(self, sql, params=()):
+        sql = sql.replace('?', '%s')
+        is_insert = sql.lstrip().upper().startswith('INSERT INTO')
+        if is_insert and ' RETURNING ' not in sql.upper():
+            sql = sql.rstrip().rstrip(';') + ' RETURNING id'
+        cur = self.connection.cursor(cursor_factory=RealDictCursor)
+        cur.execute(sql, params)
+        return cur
+
+    def commit(self): self.connection.commit()
+    def rollback(self): self.connection.rollback()
+    def close(self): self.connection.close()
 
 @contextmanager
 def get_db():
-    conn = sqlite3.connect(DB_PATH, timeout=15)
-    conn.row_factory = sqlite3.Row
-    conn.execute('PRAGMA foreign_keys = ON')
+    if DATABASE_URL:
+        raw = psycopg2.connect(DATABASE_URL, sslmode='require', connect_timeout=10)
+        conn = PostgresConnection(raw)
+    else:
+        DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+        raw = sqlite3.connect(DB_PATH, timeout=15)
+        raw.row_factory = sqlite3.Row
+        raw.execute('PRAGMA foreign_keys = ON')
+        conn = raw
     try:
         yield conn
         conn.commit()
@@ -26,32 +58,63 @@ def get_db():
         conn.close()
 
 def columns(conn, table):
-    return {r['name'] for r in conn.execute(f'PRAGMA table_info({table})').fetchall()}
+    if DATABASE_URL:
+        rows = conn.execute(
+            'SELECT column_name AS name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = ?',
+            (table,),
+        ).fetchall()
+    else:
+        rows = conn.execute(f'PRAGMA table_info({table})').fetchall()
+        return {r['name'] for r in rows}
+    return {r['name'] for r in rows}
+
+def inserted_id(cursor):
+    if not DATABASE_URL:
+        return cursor.lastrowid
+    row = cursor.fetchone()
+    return row['id'] if row else None
 
 def init_db():
     with get_db() as conn:
-        conn.execute('''CREATE TABLE IF NOT EXISTS users (
-            id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT NOT NULL UNIQUE,
-            display_name TEXT NOT NULL, password_hash TEXT NOT NULL, created_at TEXT NOT NULL)''')
-        conn.execute('''CREATE TABLE IF NOT EXISTS profiles (
-            id INTEGER PRIMARY KEY AUTOINCREMENT, owner_id INTEGER, name TEXT NOT NULL,
-            gender TEXT NOT NULL, created_at TEXT NOT NULL,
-            FOREIGN KEY(owner_id) REFERENCES users(id) ON DELETE CASCADE)''')
-        conn.execute('''CREATE TABLE IF NOT EXISTS mood_history (
-            id INTEGER PRIMARY KEY AUTOINCREMENT, profile_id INTEGER NOT NULL,
-            mood TEXT NOT NULL, energy INTEGER NOT NULL, note TEXT, scene TEXT NOT NULL,
-            answers TEXT NOT NULL, created_at TEXT NOT NULL, image_url TEXT DEFAULT '',
-            quote TEXT DEFAULT '', activity TEXT DEFAULT '', language TEXT DEFAULT 'en',
-            FOREIGN KEY(profile_id) REFERENCES profiles(id) ON DELETE CASCADE)''')
-        # Safe upgrades from the previous local-only edition.
+        if DATABASE_URL:
+            conn.execute('''CREATE TABLE IF NOT EXISTS users (
+                id BIGSERIAL PRIMARY KEY, username TEXT NOT NULL UNIQUE,
+                display_name TEXT NOT NULL, password_hash TEXT NOT NULL, created_at TEXT NOT NULL)''')
+            conn.execute('''CREATE TABLE IF NOT EXISTS profiles (
+                id BIGSERIAL PRIMARY KEY, owner_id BIGINT REFERENCES users(id) ON DELETE CASCADE,
+                name TEXT NOT NULL, gender TEXT NOT NULL, created_at TEXT NOT NULL)''')
+            conn.execute('''CREATE TABLE IF NOT EXISTS mood_history (
+                id BIGSERIAL PRIMARY KEY, profile_id BIGINT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+                mood TEXT NOT NULL, energy INTEGER NOT NULL, note TEXT, scene TEXT NOT NULL,
+                answers TEXT NOT NULL, created_at TEXT NOT NULL, image_url TEXT DEFAULT '',
+                quote TEXT DEFAULT '', activity TEXT DEFAULT '', language TEXT DEFAULT 'en')''')
+        else:
+            conn.execute('''CREATE TABLE IF NOT EXISTS users (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT NOT NULL UNIQUE,
+                display_name TEXT NOT NULL, password_hash TEXT NOT NULL, created_at TEXT NOT NULL)''')
+            conn.execute('''CREATE TABLE IF NOT EXISTS profiles (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, owner_id INTEGER, name TEXT NOT NULL,
+                gender TEXT NOT NULL, created_at TEXT NOT NULL,
+                FOREIGN KEY(owner_id) REFERENCES users(id) ON DELETE CASCADE)''')
+            conn.execute('''CREATE TABLE IF NOT EXISTS mood_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, profile_id INTEGER NOT NULL,
+                mood TEXT NOT NULL, energy INTEGER NOT NULL, note TEXT, scene TEXT NOT NULL,
+                answers TEXT NOT NULL, created_at TEXT NOT NULL, image_url TEXT DEFAULT '',
+                quote TEXT DEFAULT '', activity TEXT DEFAULT '', language TEXT DEFAULT 'en',
+                FOREIGN KEY(profile_id) REFERENCES profiles(id) ON DELETE CASCADE)''')
+
+        # Safe schema upgrades for databases created by earlier local versions.
         pcols = columns(conn, 'profiles')
         if 'owner_id' not in pcols:
-            conn.execute('ALTER TABLE profiles ADD COLUMN owner_id INTEGER REFERENCES users(id)')
+            if DATABASE_URL:
+                conn.execute('ALTER TABLE profiles ADD COLUMN owner_id BIGINT REFERENCES users(id) ON DELETE CASCADE')
+            else:
+                conn.execute('ALTER TABLE profiles ADD COLUMN owner_id INTEGER REFERENCES users(id)')
         hcols = columns(conn, 'mood_history')
-        for col, definition in [('image_url', "TEXT DEFAULT ''"), ('quote', "TEXT DEFAULT ''"),
-                                ('activity', "TEXT DEFAULT ''"), ('language', "TEXT DEFAULT 'en'")]:
+        for col in ('image_url', 'quote', 'activity', 'language'):
             if col not in hcols:
-                conn.execute(f'ALTER TABLE mood_history ADD COLUMN {col} {definition}')
+                default = "'en'" if col == 'language' else "''"
+                conn.execute(f'ALTER TABLE mood_history ADD COLUMN {col} TEXT DEFAULT {default}')
         conn.execute('CREATE INDEX IF NOT EXISTS idx_profiles_owner ON profiles(owner_id)')
         conn.execute('CREATE INDEX IF NOT EXISTS idx_history_profile ON mood_history(profile_id)')
 
@@ -76,6 +139,10 @@ def owned_profile(conn, profile_id, user_id):
 def home():
     return render_template('index.html')
 
+@app.get('/health')
+def health():
+    return jsonify({'status': 'ok'})
+
 @app.get('/api/me')
 def me():
     if not current_user_id(): return jsonify({'logged_in': False})
@@ -99,10 +166,10 @@ def register():
         with get_db() as conn:
             cur = conn.execute('INSERT INTO users(username,display_name,password_hash,created_at) VALUES(?,?,?,?)',
                 (username, display, generate_password_hash(password), datetime.now().strftime('%Y-%m-%d %H:%M')))
-            uid = cur.lastrowid
+            uid = inserted_id(cur)
         session.clear(); session['user_id'] = uid; session.permanent = True
         return jsonify({'ok':True, 'display_name':display, 'username':username}), 201
-    except sqlite3.IntegrityError:
+    except (sqlite3.IntegrityError, psycopg2.IntegrityError):
         return jsonify({'error':'This username is already taken. Try another one.'}), 409
 
 @app.post('/api/login')
@@ -143,7 +210,8 @@ def create_profile():
     with get_db() as conn:
         cur = conn.execute('INSERT INTO profiles(owner_id,name,gender,created_at) VALUES(?,?,?,?)',
                            (current_user_id(),name,gender,created))
-        return jsonify({'id':cur.lastrowid,'name':name,'gender':gender,'created_at':created,'entries_count':0}), 201
+        new_id = inserted_id(cur)
+        return jsonify({'id':new_id,'name':name,'gender':gender,'created_at':created,'entries_count':0}), 201
 
 @app.delete('/api/profiles/<int:profile_id>')
 @auth_required
@@ -185,7 +253,8 @@ def save_mood():
         if not owned_profile(conn, profile_id, current_user_id()): return jsonify({'error':'Profile not found.'}), 404
         cur = conn.execute('''INSERT INTO mood_history(profile_id,mood,energy,note,scene,answers,created_at,image_url,quote,activity,language)
             VALUES(?,?,?,?,?,?,?,?,?,?,?)''', (profile_id,mood,energy,note,scene,json.dumps(answers,ensure_ascii=False),created,image_url,quote,activity,language))
-    return jsonify({'ok':True,'id':cur.lastrowid,'created_at':created}), 201
+        entry_id = inserted_id(cur)
+    return jsonify({'ok':True,'id':entry_id,'created_at':created}), 201
 
 @app.delete('/api/history/<int:profile_id>/<int:entry_id>')
 @auth_required
@@ -196,5 +265,4 @@ def delete_entry(profile_id,entry_id):
     return jsonify({'ok':True})
 
 if __name__ == '__main__':
-    init_db()
-    app.run(debug=False)
+    app.run(host='0.0.0.0', port=int(os.environ.get('PORT', 5000)), debug=False)
