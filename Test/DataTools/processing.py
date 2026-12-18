@@ -1,6 +1,14 @@
 import logging
+import json
+import csv
+
 
 def cleandata(rows):
+
+    if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+        raise ValueError("Sales must be a list of records")
+
+
     clean_rows= []
     for row in rows:
         try:
@@ -9,7 +17,7 @@ def cleandata(rows):
             product = row["product"].strip().title()
             qty=int(row["qty"])
             price =float(row["price"])
-            currency = row["currency"].strip().upper()
+            currency = row.get("currency", "EGP").strip().upper()
 
             if qty <=0 or price <=0:
                 raise ValueError("Quantity and price must be greater than zero")
@@ -32,13 +40,31 @@ def cleandata(rows):
 
 
 
-#def display(clean_rows):
+def convert_currency(clean_rows, rates):
+
+    converted_rows = []
+
     for row in clean_rows:
-        print("Branch:",row["branch"])
-        print("product:",row["product"])
-        print(f"Quantity:{row["qty"]}")
-        print(f"Price:{row["price"]}")
-        print()
+
+        currency = row["currency"]
+        price = row["price"]
+
+        if currency == "EGP":
+            price_egp = price
+        else:
+            price_egp = price * rates[currency]
+
+        converted_rows.append({
+            "branch": row["branch"],
+            "product": row["product"],
+            "qty": row["qty"],
+            "price": round(price_egp, 2),
+            "currency": "EGP"
+        })
+
+    return converted_rows
+
+
 
 
 
@@ -48,10 +74,6 @@ def calculate_statistics(clean_rows):
     branch_totals = {}
     product_totals = {}
 
-    api = API_data("https://open.er-api.com/v6/latest/EGP")
-    data = api.load()
-    rates = data["rates"]
-
 
     for row in clean_rows:
 
@@ -59,13 +81,7 @@ def calculate_statistics(clean_rows):
         product = row["product"]
         qty = int(row["qty"])
         price = float(row["price"])
-        currency = row["currency"]
 
-
-        if currency == "EGP":
-            price_egp = price
-        else:
-            price_egp = price / rates[currency]
 
 
 
@@ -104,14 +120,20 @@ def calculate_statistics(clean_rows):
     }
 
 
-report = calculate_statistics(clean_rows)
 
 
-def save(report):
+def save_json(report):
 
     with open("Outputs/report.json", "w", encoding="utf-8") as file:
         json.dump(report, file, indent=4, ensure_ascii=False)
 
 
-report = calculate_statistics(clean_rows)
-save(report)
+def save_csv(report):
+
+    with open("Outputs/report.csv", "w", newline="", encoding="utf-8") as file:
+        writer = csv.writer(file)
+
+        writer.writerow(["Branch", "Revenue"])
+
+        for branch, revenue in report["branch_totals"].items():
+            writer.writerow([branch, revenue])    

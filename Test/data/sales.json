@@ -1,0 +1,8 @@
+[
+    {"branch": "Cairo", "product": "Milk", "qty": 12, "price": 29.50},
+    {"branch": "Alexandria", "product": "Dates", "qty": 3, "price": 120.00},
+    {"branch": "Giza", "product": "Sugar", "qty": 7, "price": 35.00},
+    {"branch": "Alexandria", "product": "Rice", "qty": 6, "price": 44.50},
+    {"branch": "Cairo", "product": "Oil", "qty": 4, "price": 82.50},
+    {"branch": "Giza", "product": "Milk", "qty": -2, "price": 30.00}
+]
